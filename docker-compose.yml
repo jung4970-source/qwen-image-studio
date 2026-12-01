@@ -1,0 +1,53 @@
+services:
+  studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: qwen-image-studio-web
+    ports:
+      - "${STUDIO_PORT:-8787}:8787"
+    environment:
+      - PORT=8787
+      - DATA_DIR=/app/data
+      - MODELS_DIR=/models
+      - OLLAMA_URL=${OLLAMA_URL:-http://host.docker.internal:11434}
+      - DEFAULT_OLLAMA_MODEL=${DEFAULT_OLLAMA_MODEL:-qwen3:8b}
+      - SD_SERVER_URL=${SD_SERVER_URL:-http://sd-server:1234}
+      - SD_FALLBACK_URL=${SD_FALLBACK_URL:-http://host.docker.internal:1234}
+      - COMFYUI_URL=${COMFYUI_URL:-http://host.docker.internal:8188}
+      - HF_TOKEN=${HF_TOKEN:-}
+    volumes:
+      - ./data:/app/data
+      - ./models:/models
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  # GPU Inference Service (RTX 4060 8GB VRAM optimized via GGUF + CPU offload)
+  # Start after downloading models from the Web UI (Model Manager tab):
+  #   docker compose --profile gpu up -d
+  sd-server:
+    image: ghcr.io/leejet/stable-diffusion.cpp:master-cuda
+    container_name: qwen-image-sd-server
+    profiles:
+      - gpu
+    ports:
+      - "${SD_PORT:-1234}:1234"
+    volumes:
+      - ./models:/models:ro
+      - ./scripts/start-sd-server.sh:/start-sd-server.sh:ro
+    entrypoint: ["/bin/sh", "/start-sd-server.sh"]
+    environment:
+      - MODELS_DIR=/models
+      - SD_LISTEN_PORT=1234
+      - SD_PRESET=${SD_PRESET:-turbo-uncensored}
+      - SD_OFFLOAD_TO_CPU=${SD_OFFLOAD_TO_CPU:-1}
+      - SD_DIFFUSION_FA=${SD_DIFFUSION_FA:-1}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped

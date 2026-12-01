@@ -1,0 +1,16 @@
+# Secrets & Local Env
+.env
+.env.*
+!.env.example
+
+# Generated media, user settings (may hold HF_TOKEN), downloaded GGUF models
+data/
+models/
+
+# Dependencies & Logs
+node_modules/
+*.log
+*.gguf
+*.safetensors
+.DS_Store
+Thumbs.db
