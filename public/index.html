@@ -1,10 +1,23 @@
 <!DOCTYPE html>
-<html lang="ko">
+<html lang="ko" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Qwen-Image 2.1 Uncensored Studio</title>
-  <link rel="stylesheet" href="./styles.css" />
+  <title>Qwen-Image 2.1 Studio — 로컬 이미지 · 영상 생성</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem('jig_portal_theme_v2');
+        if (saved === 'dark' || saved === 'light') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else {
+          document.documentElement.setAttribute('data-theme', 'light');
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
+  <link rel="stylesheet" href="./styles.css?v=2" />
 </head>
 <body>
   <div class="app-shell">
@@ -35,6 +48,8 @@
         <button class="pill pill-muted" id="pill-models" title="로컬 GGUF 모델 준비 상태 (클릭하여 새로고침)">
           <span class="dot"></span><span id="pill-models-text">모델 확인 중</span>
         </button>
+        <button type="button" class="pill pill-nav" id="btn-studio-theme" title="라이트/다크 모드 전환">☾ 다크</button>
+        <a class="pill pill-nav" href="/" title="이력서 · 포트폴리오 메인으로 이동">← 포트폴리오</a>
       </div>
     </header>
 
@@ -593,6 +608,23 @@
   <!-- Toast Container -->
   <div class="toast-container" id="toast-container"></div>
 
-  <script src="./app.js"></script>
+  <script>
+    (function () {
+      var btn = document.getElementById('btn-studio-theme');
+      if (!btn) return;
+      function sync() {
+        var dark = document.documentElement.getAttribute('data-theme') === 'dark';
+        btn.textContent = dark ? '☀ 라이트' : '☾ 다크';
+      }
+      sync();
+      btn.addEventListener('click', function () {
+        var next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        document.documentElement.setAttribute('data-theme', next);
+        try { localStorage.setItem('jig_portal_theme_v2', next); } catch (e) {}
+        sync();
+      });
+    })();
+  </script>
+  <script src="./app.js?v=2"></script>
 </body>
 </html>
