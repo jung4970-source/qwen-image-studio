@@ -39,8 +39,98 @@ ensureDirectories();
 writeActivePresetEnv(loadSettings());
 
 const app = express();
+app.disable('x-powered-by');
 app.set('trust proxy', true);
 app.use(express.json({ limit: '25mb' }));
+
+// Global security headers & scanner path blocking (direct Ingress route doesn't pass through jig-portal)
+const SCANNER_PATH_RE = /^\/(?:\.env|\.git|\.svn|wp-admin|wp-login|wp-content|xmlrpc\.php|phpmyadmin|phpinfo|cgi-bin\/|actuator\b)|(?:\.php|\.asp|\.aspx|\.jsp)$/i;
+app.use((req, res, next) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), geolocation=(), payment=(), usb=(), microphone=()');
+  const cfVisitor = String(req.headers['cf-visitor'] || '');
+  if (req.secure || req.headers['x-forwarded-proto'] === 'https' || cfVisitor.includes('"https"')) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  const cleanP = String(req.path || '/').replace(/^\/make-image/i, '') || '/';
+  if (SCANNER_PATH_RE.test(cleanP)) {
+    return res.status(403).type('text/plain; charset=utf-8').send('Forbidden');
+  }
+  next();
+});
+
+function isExternalRequest(req) {
+  if (req.headers['cf-ray'] || req.headers['cf-connecting-ip']) return true;
+  const ip = String(req.ip || req.socket?.remoteAddress || '');
+  if (
+    ip === '127.0.0.1' ||
+    ip === '::1' ||
+    ip.startsWith('::ffff:127.') ||
+    ip.startsWith('10.') ||
+    ip.startsWith('::ffff:10.') ||
+    ip.startsWith('172.') ||
+    ip.startsWith('::ffff:172.')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function requireInternalAdmin(req, res, next) {
+  if (isExternalRequest(req)) {
+    return res.status(403).json({
+      ok: false,
+      error: '보안상 서버 설정 변경 및 모델 다운로드는 내부 관리자 콘솔(/admin)에서만 허용됩니다.',
+    });
+  }
+  next();
+}
+
+function sanitizeSettingsForClient(settings, external = true) {
+  const masked = {
+    ...settings,
+    hfToken: settings.hfToken ? '••••••••' : '',
+    openaiApiKey: settings.openaiApiKey ? '••••••••' : '',
+  };
+  if (external) {
+    masked.sdServerUrl = 'Internal GPU Bridge';
+    masked.sdFallbackUrl = 'Internal GPU Bridge';
+    masked.ollamaUrl = 'Internal Ollama Bridge';
+    masked.comfyuiUrl = 'Internal Bridge';
+    masked.openaiEndpoint = 'Internal Bridge';
+    masked.externalVideoApiUrl = settings.externalVideoApiUrl ? 'Configured (Hidden)' : '';
+  }
+  return masked;
+}
+
+const SAFE_UPLOAD_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4', '.webm', '.mov']);
+const SAFE_MEDIA_MIME = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.webp', 'image/webp'],
+  ['.gif', 'image/gif'],
+  ['.mp4', 'video/mp4'],
+  ['.webm', 'video/webm'],
+  ['.mov', 'video/quicktime'],
+]);
+
+function safeMediaContentType(filename, fallbackType = 'image') {
+  const ext = path.extname(String(filename || '')).toLowerCase();
+  return SAFE_MEDIA_MIME.get(ext) || (fallbackType === 'video' ? 'video/mp4' : 'image/png');
+}
+
+// GPU generation abuse protection (max 3 concurrent running jobs globally)
+function countRunningJobs() {
+  let n = 0;
+  for (const j of jobs.values()) {
+    if (j.status === 'running') n += 1;
+  }
+  return n;
+}
 
 // Support serving under both "/" (localhost:8787) and "/make-image/" (Cloudflare Tunnel)
 const MOUNT_PREFIX = '/make-image';
@@ -59,6 +149,13 @@ app.use((req, res, next) => {
 const upload = multer({
   dest: UPLOADS_DIR,
   limits: { fileSize: 50 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase();
+    const mime = String(file.mimetype || '').toLowerCase();
+    const okMime = /^(image\/(png|jpe?g|webp|gif)|video\/(mp4|webm|quicktime))$/.test(mime);
+    if (SAFE_UPLOAD_EXT.has(ext) && okMime) cb(null, true);
+    else cb(new Error('허용된 이미지/영상 형식(PNG, JPG, WebP, GIF, MP4, WebM, MOV)만 업로드할 수 있습니다.'));
+  },
 });
 
 // In-memory active job tracker + SSE broadcaster
@@ -103,7 +200,7 @@ function listRecentJobs() {
 app.use(express.static(path.resolve('./public')));
 
 // Health & System Status
-app.get('/api/status', async (_req, res) => {
+app.get('/api/status', async (req, res) => {
   const settings = loadSettings();
   const [ollama, inference] = await Promise.all([
     checkOllama(settings.ollamaUrl),
@@ -112,6 +209,7 @@ app.get('/api/status', async (_req, res) => {
   const models = getModelsStatus(settings);
   res.json({
     ok: true,
+    isAdmin: !isExternalRequest(req),
     ollama,
     inference,
     modelsSummary: {
@@ -119,30 +217,26 @@ app.get('/api/status', async (_req, res) => {
       requiredReady: Boolean(models.presets.find((p) => p.id === settings.activePreset)?.requiredReady),
       anyDownloading: models.anyDownloading,
     },
-    settings: {
-      ...settings,
-      hfToken: settings.hfToken ? '••••••••' : '',
-      openaiApiKey: settings.openaiApiKey ? '••••••••' : '',
-    },
+    settings: sanitizeSettingsForClient(settings, isExternalRequest(req)),
   });
 });
 
-// Settings
-app.get('/api/settings', (_req, res) => {
+// Settings (secrets & internal URLs masked; writes restricted to internal /admin to prevent SSRF)
+app.get('/api/settings', (req, res) => {
   const settings = loadSettings();
   res.json({
-    settings,
+    settings: sanitizeSettingsForClient(settings, isExternalRequest(req)),
     presets: Object.values(MODEL_PRESETS),
   });
 });
 
-app.put('/api/settings', (req, res) => {
+app.put('/api/settings', requireInternalAdmin, (req, res) => {
   try {
     const incoming = { ...(req.body || {}) };
     if (incoming.hfToken === '••••••••') delete incoming.hfToken;
     if (incoming.openaiApiKey === '••••••••') delete incoming.openaiApiKey;
     const saved = saveSettings(incoming);
-    res.json({ ok: true, settings: saved });
+    res.json({ ok: true, settings: sanitizeSettingsForClient(saved, false) });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
@@ -183,7 +277,7 @@ app.get('/api/models', (_req, res) => {
   res.json(getModelsStatus());
 });
 
-app.post('/api/models/download', async (req, res) => {
+app.post('/api/models/download', requireInternalAdmin, async (req, res) => {
   try {
     const { presetId, role, includeVision = false } = req.body || {};
     const targetPreset = presetId || loadSettings().activePreset;
@@ -199,7 +293,7 @@ app.post('/api/models/download', async (req, res) => {
   }
 });
 
-app.post('/api/models/cancel', (req, res) => {
+app.post('/api/models/cancel', requireInternalAdmin, (req, res) => {
   const { relativePath } = req.body || {};
   const cancelled = cancelDownload(relativePath);
   res.json({ ok: true, cancelled });
@@ -278,6 +372,10 @@ app.post('/api/prompt/optimize', async (req, res) => {
 // Generate Image (async job with SSE updates)
 app.post('/api/generate/image', upload.single('referenceImage'), async (req, res) => {
   try {
+    if (countRunningJobs() >= 3) {
+      if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      return res.status(429).json({ ok: false, error: '현재 GPU 작업이 진행 중입니다. 잠시 후 다시 시도해 주세요.' });
+    }
     const body = req.body || {};
     const prompt = String(body.prompt || '').trim();
     if (!prompt) {
@@ -411,6 +509,9 @@ app.post('/api/generate/image', upload.single('referenceImage'), async (req, res
 // Generate Video (Single-Image Animation / Storyboard Multi-Keyframe / Gallery Stitch / External I2V)
 app.post('/api/generate/video', async (req, res) => {
   try {
+    if (countRunningJobs() >= 3) {
+      return res.status(429).json({ ok: false, error: '현재 영상/GPU 작업이 진행 중입니다. 잠시 후 다시 시도해 주세요.' });
+    }
     const body = req.body || {};
     const mode = String(body.mode || 'storyboard'); // 'storyboard' | 'animate' | 'stitch' | 'external-i2v'
     const prompt = String(body.prompt || '').trim();
@@ -755,7 +856,7 @@ app.patch('/api/media/:id/favorite', (req, res) => {
   res.json({ ok: true, item: updated });
 });
 
-app.delete('/api/media/:id', (req, res) => {
+app.delete('/api/media/:id', requireInternalAdmin, (req, res) => {
   const removed = deleteMedia(req.params.id);
   if (!removed) return res.status(404).json({ ok: false, error: '미디어를 찾을 수 없습니다.' });
   res.json({ ok: true, removed });
@@ -773,7 +874,7 @@ app.get('/api/media/:id/stream', (req, res) => {
   const range = req.headers.range;
 
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Content-Type', item.mimeType || (item.type === 'video' ? 'video/mp4' : 'image/png'));
+  res.setHeader('Content-Type', safeMediaContentType(item.filename, item.type));
 
   if (range) {
     const [startStr, endStr] = range.replace(/bytes=/, '').split('-');
@@ -806,7 +907,7 @@ app.get('/api/media/:id/thumb', (req, res) => {
   }
   const fp = path.join(OUTPUTS_DIR, path.basename(item.filename));
   if (!fs.existsSync(fp)) return res.status(404).send('Not found');
-  res.setHeader('Content-Type', item.mimeType || 'image/png');
+  res.setHeader('Content-Type', safeMediaContentType(item.filename, item.type));
   return fs.createReadStream(fp).pipe(res);
 });
 
@@ -821,6 +922,12 @@ app.get('/api/media/:id/download', (req, res) => {
 
 app.get('/api/jobs', (_req, res) => {
   res.json({ ok: true, jobs: listRecentJobs() });
+});
+
+// Clean JSON error handler (prevents leaking stack traces on multer/fileFilter errors)
+app.use((err, _req, res, _next) => {
+  const status = err?.status || (err?.message?.includes('형식') ? 400 : 500);
+  res.status(status).json({ ok: false, error: err?.message || '요청 처리 중 오류가 발생했습니다.' });
 });
 
 app.listen(PORT, '0.0.0.0', () => {

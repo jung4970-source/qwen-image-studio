@@ -17,6 +17,7 @@ const state = {
   currentImageMedia: null,
   currentVideoMedia: null,
   videoLoop: true,
+  isAdmin: window.location.pathname.startsWith('/admin/make-image'),
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -58,7 +59,11 @@ function toast(message, type = 'info') {
   setTimeout(() => el.remove(), 4200);
 }
 
-const BASE_PATH = window.location.pathname.startsWith('/make-image') ? '/make-image' : '';
+const BASE_PATH = window.location.pathname.startsWith('/admin/make-image')
+  ? '/admin/make-image'
+  : window.location.pathname.startsWith('/make-image')
+    ? '/make-image'
+    : '';
 const withBase = (p) => `${BASE_PATH}${p.startsWith('/') ? p : `/${p}`}`;
 
 async function api(url, opts = {}) {
@@ -108,6 +113,10 @@ async function refreshStatus() {
     const data = await api('/api/status');
     state.status = data;
     state.settings = data.settings;
+    state.isAdmin = Boolean(data.isAdmin) || window.location.pathname.startsWith('/admin/make-image');
+    const adminBadge = $('#pill-admin-mode');
+    if (adminBadge) adminBadge.classList.toggle('hidden', !state.isAdmin);
+    if (state.activeTab === 'gallery') renderGallery();
 
     const gpuPill = $('#pill-gpu');
     gpuPill.className = `pill ${data.inference.online ? 'pill-ok' : 'pill-warn'}`;
@@ -794,7 +803,7 @@ function renderGallery() {
           <button type="button" class="btn btn-xs btn-secondary" data-action="fav" title="즐겨찾기">${item.favorite ? '★' : '☆'}</button>
           ${item.type === 'image' ? '<button type="button" class="btn btn-xs btn-secondary" data-action="animate" title="이 이미지로 영상 제작">🎬</button>' : ''}
           <a class="btn btn-xs btn-primary" href="${withBase(`/api/media/${item.id}/download`)}" download="${escapeHtml(item.filename)}" style="flex:1">⬇ 다운로드</a>
-          <button type="button" class="btn btn-xs btn-danger" data-action="delete" title="삭제">🗑</button>
+          ${state.isAdmin ? '<button type="button" class="btn btn-xs btn-danger" data-action="delete" title="관리자 삭제">🗑</button>' : ''}
         </div>
       </div>
     </article>`,
@@ -815,12 +824,19 @@ function renderGallery() {
     if (animBtn) {
       animBtn.addEventListener('click', () => sendImageToVideoTab(id));
     }
-    card.querySelector('[data-action="delete"]').addEventListener('click', async () => {
-      if (!confirm('이 미디어 파일을 삭제하시겠습니까?')) return;
-      await api(`/api/media/${id}`, { method: 'DELETE' });
-      toast('삭제되었습니다.', 'info');
-      await loadMedia();
-    });
+    const delBtn = card.querySelector('[data-action="delete"]');
+    if (delBtn) {
+      delBtn.addEventListener('click', async () => {
+        if (!confirm('이 미디어 파일을 삭제하시겠습니까?')) return;
+        try {
+          await api(`/api/media/${id}`, { method: 'DELETE' });
+          toast('삭제되었습니다.', 'info');
+          await loadMedia();
+        } catch (err) {
+          toast(`삭제 실패: ${err.message}`, 'error');
+        }
+      });
+    }
   });
 }
 
@@ -842,7 +858,7 @@ function openMediaModal(item) {
     <a class="btn btn-primary" href="${withBase(`/api/media/${item.id}/download`)}" download="${escapeHtml(item.filename)}">⬇ 파일 다운로드 (${item.type === 'video' ? 'MP4' : 'PNG'})</a>
     ${item.type === 'image' ? '<button type="button" class="btn btn-secondary" id="modal-btn-animate">🎬 이 이미지로 영상 제작</button>' : '<button type="button" class="btn btn-secondary" id="modal-btn-snap">📸 현재 프레임 PNG 캡처</button>'}
     <button type="button" class="btn btn-secondary" id="modal-btn-reuse">📋 프롬프트 재사용</button>
-    <button type="button" class="btn btn-danger" id="modal-btn-del">🗑 삭제</button>
+    ${state.isAdmin ? '<button type="button" class="btn btn-danger" id="modal-btn-del">🗑 삭제</button>' : ''}
   `;
 
   $('#modal-btn-animate')?.addEventListener('click', () => {
@@ -865,12 +881,16 @@ function openMediaModal(item) {
     }
     toast('프롬프트를 입력창에 불러왔습니다.', 'info');
   });
-  $('#modal-btn-del').addEventListener('click', async () => {
+  $('#modal-btn-del')?.addEventListener('click', async () => {
     if (!confirm('이 파일을 삭제하시겠습니까?')) return;
-    await api(`/api/media/${item.id}`, { method: 'DELETE' });
-    closeMediaModal();
-    toast('삭제되었습니다.', 'info');
-    await loadMedia();
+    try {
+      await api(`/api/media/${item.id}`, { method: 'DELETE' });
+      closeMediaModal();
+      toast('삭제되었습니다.', 'info');
+      await loadMedia();
+    } catch (err) {
+      toast(`삭제 실패: ${err.message}`, 'error');
+    }
   });
 
   $('#modal-meta-list').innerHTML = `

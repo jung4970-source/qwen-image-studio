@@ -7,6 +7,12 @@
 data/
 models/
 
+# Local handoff docs & secrets
+PROJECT_HANDOFF.md
+secrets/
+*.pem
+*.key
+
 # Dependencies & Logs
 node_modules/
 *.log
